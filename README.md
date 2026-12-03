@@ -26,6 +26,8 @@ Needs `jq`, and `npx` for the skills. Every file it replaces in `~/.claude` is b
 
 Without `--settings`, the installer sets only the `statusLine` key in your `settings.json`. Read [`claude/settings.json`](claude/settings.json) before you merge it: it starts sessions in auto permission mode and forces claude.ai login.
 
+A local checkout can hold a git-ignored `private/` folder for additions that stay on your machine. The installer appends `private/CLAUDE.md` to the installed `CLAUDE.md` and copies `private/skills/*`, with the same backup and uninstall. The one-line install above never has that folder.
+
 ## What is inside
 
 | File | What it is |
@@ -51,6 +53,7 @@ Ambition raises the standard, not the permissions. Anything that spends money, c
 ## Credits
 
 - The Ambition section is built on Felix Rieseberg's [How to be more ambitious: A tutorial for humans with models](https://felixrieseberg.com/how-to-be-more-ambitious-a-tutorial-for-humans-with-models/).
+- The Writing section condenses the patterns in [humanizer](https://github.com/blader/humanizer), which builds on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing).
 - Skills, installed from their own repos: [caveman](https://github.com/JuliusBrussee/caveman) (also `caveman-commit` and `caveman-compress`), [i-have-adhd](https://github.com/ayghri/i-have-adhd), [unlazy](https://github.com/Leonxlnx/unlazy).
 
 ## License

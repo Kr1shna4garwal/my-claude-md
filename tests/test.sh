@@ -30,11 +30,36 @@ check_not() {
     if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi
 }
 
+# The installer runs from a copy of the public files, so private additions in
+# this checkout never reach these tests.
+PUB="$WORK/public"
+mkdir -p "$PUB"
+cp -R "$ROOT/claude" "$ROOT/install.sh" "$PUB/"
+
+# A second copy with a private folder next to the installer.
+PRIV="$WORK/with-private"
+mkdir -p "$PRIV/private/skills/demo/notes"
+cp -R "$ROOT/claude" "$ROOT/install.sh" "$PRIV/"
+printf '## Private rules\n\nKept on this machine.\n' >"$PRIV/private/CLAUDE.md"
+printf -- '---\nname: demo\n---\n' >"$PRIV/private/skills/demo/SKILL.md"
+echo "a note" >"$PRIV/private/skills/demo/notes/a.md"
+
+# A stand-in npx keeps a run with skills on off the network.
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/npx"
+chmod +x "$WORK/bin/npx"
+
 # Run the installer with HOME pointed at a sandbox folder.
 install_in() {
     local home="$1"
     shift
-    env -u CLAUDE_CONFIG_DIR HOME="$home" bash "$ROOT/install.sh" --no-skills "$@"
+    env -u CLAUDE_CONFIG_DIR HOME="$home" bash "$PUB/install.sh" --no-skills "$@"
+}
+# Run a copy of the installer (first argument) with skills on.
+install_from() {
+    local src="$1" home="$2"
+    shift 2
+    env -u CLAUDE_CONFIG_DIR HOME="$home" PATH="$WORK/bin:$PATH" bash "$src/install.sh" "$@"
 }
 backup_count() {
     find "$1/.claude/backups" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' '
@@ -113,10 +138,58 @@ check "broken file left untouched" test "$(cat "$H/.claude/settings.json")" = "{
 echo "CLAUDE_CONFIG_DIR"
 H="$WORK/custom"
 mkdir -p "$H"
-check "installer exits 0" env HOME="$H" CLAUDE_CONFIG_DIR="$H/cfg" bash "$ROOT/install.sh" --no-skills
+check "installer exits 0" env HOME="$H" CLAUDE_CONFIG_DIR="$H/cfg" bash "$PUB/install.sh" --no-skills
 check "installed into the custom folder" test -f "$H/cfg/CLAUDE.md"
 # shellcheck disable=SC2016
 check "statusLine uses the custom folder" jq -e --arg c "bash \"$H/cfg/hooks/statusline.sh\"" '.statusLine.command == $c' "$H/cfg/settings.json"
+
+echo "no private folder"
+H="$WORK/no-private"
+mkdir -p "$H"
+check "installer exits 0" install_from "$PUB" "$H"
+check "CLAUDE.md is the public file" cmp -s "$ROOT/claude/CLAUDE.md" "$H/.claude/CLAUDE.md"
+check_not "no skills copied" test -e "$H/.claude/skills"
+
+echo "private additions"
+H="$WORK/private"
+mkdir -p "$H/.claude"
+echo "my own rules" >"$H/.claude/CLAUDE.md"
+{
+    cat "$ROOT/claude/CLAUDE.md"
+    printf '\n<!-- private additions: start -->\n\n'
+    cat "$PRIV/private/CLAUDE.md"
+    printf '\n<!-- private additions: end -->\n'
+} >"$WORK/expected-CLAUDE.md"
+check "installer exits 0" install_from "$PRIV" "$H"
+check "private part appended after the public file" cmp -s "$WORK/expected-CLAUDE.md" "$H/.claude/CLAUDE.md"
+check "private skills copied" diff -r "$PRIV/private/skills" "$H/.claude/skills"
+before="$(backup_count "$H")"
+install_from "$PRIV" "$H" >/dev/null 2>&1
+check "second run appends nothing" cmp -s "$WORK/expected-CLAUDE.md" "$H/.claude/CLAUDE.md"
+check "second run makes no new backup" test "$(backup_count "$H")" = "$before"
+check "uninstall exits 0" install_from "$PRIV" "$H" --uninstall
+check "CLAUDE.md restored" grep -qx "my own rules" "$H/.claude/CLAUDE.md"
+check_not "private skills removed" test -e "$H/.claude/skills/demo"
+
+H="$WORK/private-edit"
+mkdir -p "$H/.claude/skills/demo"
+echo "my own notes" >"$H/.claude/skills/demo/SKILL.md"
+check "installer exits 0 over an existing skill" install_from "$PRIV" "$H"
+check "existing skill replaced" cmp -s "$PRIV/private/skills/demo/SKILL.md" "$H/.claude/skills/demo/SKILL.md"
+check "uninstall exits 0" install_from "$PRIV" "$H" --uninstall
+check "existing skill restored" grep -qx "my own notes" "$H/.claude/skills/demo/SKILL.md"
+check_not "added skill files removed" test -e "$H/.claude/skills/demo/notes"
+
+H="$WORK/private-no-skills"
+mkdir -p "$H"
+check "installer exits 0 with --no-skills" install_from "$PRIV" "$H" --no-skills
+check "private part still appended" cmp -s "$WORK/expected-CLAUDE.md" "$H/.claude/CLAUDE.md"
+check_not "private skills skipped" test -e "$H/.claude/skills"
+
+H="$WORK/private-dry"
+mkdir -p "$H"
+check "dry run exits 0" install_from "$PRIV" "$H" --dry-run
+check_not "dry run writes nothing" test -e "$H/.claude"
 
 echo "piped install (curl | bash)"
 if command -v git >/dev/null 2>&1; then
@@ -139,6 +212,12 @@ check "settings.json is valid JSON" jq -e . "$ROOT/claude/settings.json"
 check_not "no personal paths" grep -rIE "/(Users|home)/[A-Za-z0-9._-]+/" \
     "$ROOT/claude" "$ROOT/install.sh" "$ROOT/README.md"
 check_not "unknown option is rejected" install_in "$WORK/fresh" --nope
+if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    check "private/ is ignored by git" git -C "$ROOT" check-ignore -q private/CLAUDE.md
+    check "nothing in private/ is tracked" test -z "$(git -C "$ROOT" ls-files private)"
+else
+    echo "  skip  not a git checkout"
+fi
 
 echo
 echo "$PASS passed, $FAIL failed"

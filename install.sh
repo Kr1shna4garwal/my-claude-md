@@ -3,6 +3,13 @@
 #
 # Every file it replaces is copied to a backup folder first, and
 # `install.sh --uninstall` puts those files back.
+#
+# Private additions: a local checkout may hold a git-ignored `private/` folder
+# for instructions and skills that stay on this machine.
+#   private/CLAUDE.md   appended to the installed CLAUDE.md, between two markers
+#   private/skills/*    copied to skills/, with the same backup and uninstall
+# A download from GitHub never has that folder, so it installs the public
+# files only.
 
 set -euo pipefail
 
@@ -17,6 +24,9 @@ WITH_SKILLS=1
 CHANGED=0
 SRC=""
 TMP=""
+CLAUDE_MD=""
+PRIVATE_START='<!-- private additions: start -->'
+PRIVATE_END='<!-- private additions: end -->'
 
 usage() {
     cat <<'EOF'
@@ -37,6 +47,10 @@ Options:
   --dry-run     print what would change and change nothing
   --uninstall   put back the files saved by the most recent install
   -h, --help    show this help
+
+A local checkout may hold a git-ignored private/ folder. Its CLAUDE.md is
+appended to the installed one, and its skills/ are copied unless --no-skills
+is given.
 EOF
 }
 
@@ -125,6 +139,32 @@ install_file() {
     chmod "$mode" "$dest"
 }
 
+# The CLAUDE.md to install: the public file, plus private/CLAUDE.md between
+# two markers when a local checkout has one. The file is built fresh from the
+# sources on every run, so a second install never appends twice.
+compose_claude_md() {
+    CLAUDE_MD="$SRC/claude/CLAUDE.md"
+    [ -f "$SRC/private/CLAUDE.md" ] || return 0
+    [ -n "$TMP" ] || TMP="$(mktemp -d)"
+    CLAUDE_MD="$TMP/CLAUDE.md"
+    {
+        cat "$SRC/claude/CLAUDE.md"
+        printf '\n%s\n\n' "$PRIVATE_START"
+        cat "$SRC/private/CLAUDE.md"
+        printf '\n%s\n' "$PRIVATE_END"
+    } >"$CLAUDE_MD"
+}
+
+# Skills under private/skills are copied file by file, so each file gets the
+# same backup and uninstall as CLAUDE.md.
+install_private_skills() {
+    local file
+    [ -d "$SRC/private/skills" ] || return 0
+    while IFS= read -r file; do
+        install_file "$file" "skills/${file#"$SRC/private/skills/"}" 644
+    done < <(find "$SRC/private/skills" -type f ! -name .DS_Store | LC_ALL=C sort)
+}
+
 install_settings() {
     local rel="settings.json"
     local dest="$TARGET/$rel"
@@ -211,7 +251,7 @@ install_skills() {
 }
 
 uninstall() {
-    local latest="" dir rel
+    local latest="" dir rel parent
     for dir in "$TARGET"/backups/my-claude-md-*; do
         if [ -d "$dir" ]; then
             latest="$dir"
@@ -225,6 +265,12 @@ uninstall() {
             say "  remove   $rel"
             if [ "$DRY_RUN" = 0 ]; then
                 rm -f "$TARGET/$rel"
+                # A skill folder that the install created goes once it is empty.
+                parent="$(dirname "$rel")"
+                while [ "${parent#skills/}" != "$parent" ]; do
+                    rmdir "$TARGET/$parent" 2>/dev/null || break
+                    parent="$(dirname "$parent")"
+                done
             fi
         done <"$latest/.created"
     fi
@@ -258,10 +304,16 @@ else
     say "Installing into $TARGET"
 fi
 
-install_file "$SRC/claude/CLAUDE.md" "CLAUDE.md" 644
+if [ -d "$SRC/private" ]; then
+    say "Including private additions from $SRC/private"
+fi
+
+compose_claude_md
+install_file "$CLAUDE_MD" "CLAUDE.md" 644
 install_file "$SRC/claude/hooks/statusline.sh" "hooks/statusline.sh" 755
 install_settings
 if [ "$WITH_SKILLS" = 1 ]; then
+    install_private_skills
     install_skills
 fi
 
